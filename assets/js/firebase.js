@@ -12,9 +12,12 @@ import {
 import {
   getAuth,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendEmailVerification,
-  signInWithEmailAndPassword,
+  updatePassword,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
   signOut,
   sendPasswordResetEmail,
   setPersistence,
@@ -53,19 +56,25 @@ export const auth = getAuth(app);
 export const db = getDatabase(app);
 
 export {
-  initializeApp, // NEW
-  getApp, // NEW
-  deleteApp, // NEW
-  getAuth, // NEW
-  createUserWithEmailAndPassword, // NEW
-  sendEmailVerification,
+  // app (used to create admin/resident logins on a temporary second app)
+  initializeApp,
+  getApp,
+  deleteApp,
+  // auth
+  getAuth,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  updatePassword,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
   signOut,
   sendPasswordResetEmail,
   setPersistence,
   browserLocalPersistence,
   browserSessionPersistence,
+  // database
   ref,
   get,
   set,
@@ -102,6 +111,7 @@ export const DB_PATHS = {
 
 /** Roles allowed to sign in to this dashboard. */
 export const ALLOWED_ROLES = [
+  "Super Admin",
   "Admin",
   "admin",
   "President",
@@ -113,3 +123,32 @@ export const ALLOWED_ROLES = [
 
 /** Roles explicitly denied dashboard access. */
 export const DENIED_ROLES = ["Home Owners", "Renters", "Homeowner", "Renter"];
+
+/* ------------------------------------------------------------
+   Role-based visibility (used by sidebar.js)
+   ------------------------------------------------------------ */
+
+/** The Super Admin role. Create this account manually in Firebase. */
+export const SUPER_ADMIN_ROLE = "Super Admin";
+
+/** The ONLY pages (sidebar ids) a Super Admin can see and open. */
+export const SUPER_ADMIN_PAGES = [
+  "dashboard",
+  "analytics",
+  "adminAccounts",
+  "residentAccounts",
+  "about",
+  "activityLog",
+  "settings",
+];
+
+/** Roles that must NOT see the Admin Accounts module. */
+export const HIDE_ADMIN_ACCOUNTS_ROLES = [
+  "Admin",
+  "admin",
+  "President",
+  "Vice President",
+  "Secretary",
+  "Treasurer",
+  "Auditor",
+];

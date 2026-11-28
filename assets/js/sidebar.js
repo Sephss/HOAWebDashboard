@@ -2,6 +2,14 @@
    sidebar.js — Renders the shared sidebar + topbar shell into
    every protected page, wires navigation, theme, notifications,
    profile menu, logout, and keyboard shortcuts.
+
+   Role-based visibility:
+   - Super Admin  -> only the pages listed in SUPER_ADMIN_PAGES
+   - Admin/admin  -> everything except Admin Accounts
+   - everyone else (President, VP, ...) -> everything
+   Opening a hidden page by URL redirects to the dashboard.
+   (This is a UI guard. Real protection must also be in your
+   Firebase Realtime Database rules.)
    ============================================================ */
 import { logout } from "./auth.js";
 import {
@@ -12,7 +20,15 @@ import {
   toast,
 } from "./ui.js";
 import { initials, timeAgo } from "./utils.js";
-import { db, ref, onValue, DB_PATHS } from "./firebase.js";
+import {
+  db,
+  ref,
+  onValue,
+  DB_PATHS,
+  SUPER_ADMIN_ROLE,
+  SUPER_ADMIN_PAGES,
+  HIDE_ADMIN_ACCOUNTS_ROLES,
+} from "./firebase.js";
 import { initBackgroundMusic } from "./audio.js";
 
 const ICONS = {
@@ -181,6 +197,41 @@ let badgeCounts = {
   pendingMaintenance: 0,
 };
 
+/* ------------------------------------------------------------
+   Role-based visibility
+   ------------------------------------------------------------ */
+const normRole = (r) =>
+  String(r || "")
+    .trim()
+    .toLowerCase();
+
+/**
+ * Which nav ids a role may see and open.
+ * Returns null when the role may see everything.
+ */
+function visiblePageIds(role) {
+  const r = normRole(role);
+
+  // Super Admin: only the listed pages.
+  if (r === normRole(SUPER_ADMIN_ROLE)) return new Set(SUPER_ADMIN_PAGES);
+
+  // Admin / admin: everything except Admin Accounts.
+  if (HIDE_ADMIN_ACCOUNTS_ROLES.some((x) => normRole(x) === r)) {
+    return new Set(
+      NAV.flatMap((g) => g.links.map((l) => l.id)).filter(
+        (id) => id !== "adminAccounts",
+      ),
+    );
+  }
+
+  return null;
+}
+
+function isHomePage() {
+  const p = window.location.pathname;
+  return p.endsWith("/") || p.endsWith("index.html");
+}
+
 /**
  * Render the full app shell (sidebar + topbar) around the page's
  * existing `<main class="content" id="page-content">` element.
@@ -193,6 +244,21 @@ export function renderShell(activeId, profile, opts = {}) {
   const shell = document.getElementById("app-shell");
   const content = document.getElementById("page-content");
   if (!shell || !content) return;
+
+  // --- role guard: bounce away from pages this role can't use ---
+  const allowedIds = visiblePageIds(profile?.role);
+  if (allowedIds && !allowedIds.has(activeId) && !isHomePage()) {
+    document.body.style.visibility = "hidden";
+    window.location.replace("index.html");
+    return;
+  }
+
+  const visibleNav = allowedIds
+    ? NAV.map((g) => ({
+        ...g,
+        links: g.links.filter((l) => allowedIds.has(l.id)),
+      })).filter((g) => g.links.length)
+    : NAV;
 
   const collapsedSaved = localStorage.getItem("hoa-sidebar-collapsed") === "1";
 
@@ -207,8 +273,9 @@ export function renderShell(activeId, profile, opts = {}) {
       </div>
     </div>
     <nav class="sidebar__nav">
-      ${NAV.map(
-        (group) => `
+      ${visibleNav
+        .map(
+          (group) => `
         <div class="sidebar__section-label">${group.section}</div>
         ${group.links
           .map(
@@ -222,7 +289,8 @@ export function renderShell(activeId, profile, opts = {}) {
           )
           .join("")}
       `,
-      ).join("")}
+        )
+        .join("")}
     </nav>
     <div class="sidebar__footer">
       <button class="sidebar__collapse-btn" id="sidebarCollapseBtn">
@@ -327,8 +395,14 @@ export function renderShell(activeId, profile, opts = {}) {
   if (loader) setTimeout(() => loader.remove(), 180);
 }
 
-/** Live-update sidebar badge counts (pending items) from Firebase. */
+/**
+ * Live-update sidebar badge counts (pending items) from Firebase.
+ * Only listens to a node when its badge is actually in this user's
+ * sidebar, so a role without access never triggers a blocked read.
+ */
 function bindBadgeCounts(shell) {
+  const has = (key) => !!shell.querySelector(`[data-count="${key}"]`);
+
   const applyCounts = () => {
     shell.querySelectorAll("[data-count]").forEach((el) => {
       const key = el.dataset.count;
@@ -338,42 +412,51 @@ function bindBadgeCounts(shell) {
     });
   };
 
-  onValue(ref(db, DB_PATHS.users), (snap) => {
-    let pending = 0;
-    snap.forEach((child) => {
-      const v = child.val();
-      if (String(v.isAccountApprovedByAdmin).toLowerCase() !== "yes") pending++;
+  if (has("pendingUsers")) {
+    onValue(ref(db, DB_PATHS.users), (snap) => {
+      let pending = 0;
+      snap.forEach((child) => {
+        const v = child.val();
+        if (String(v.isAccountApprovedByAdmin).toLowerCase() !== "yes")
+          pending++;
+      });
+      badgeCounts.pendingUsers = pending;
+      applyCounts();
     });
-    badgeCounts.pendingUsers = pending;
-    applyCounts();
-  });
+  }
 
-  onValue(ref(db, DB_PATHS.documentRequests), (snap) => {
-    let pending = 0;
-    snap.forEach((child) => {
-      if (isPendingStatus(child.val().requestStatus)) pending++;
+  if (has("pendingDocs")) {
+    onValue(ref(db, DB_PATHS.documentRequests), (snap) => {
+      let pending = 0;
+      snap.forEach((child) => {
+        if (isPendingStatus(child.val().requestStatus)) pending++;
+      });
+      badgeCounts.pendingDocs = pending;
+      applyCounts();
     });
-    badgeCounts.pendingDocs = pending;
-    applyCounts();
-  });
+  }
 
-  onValue(ref(db, DB_PATHS.grievanceReports), (snap) => {
-    let pending = 0;
-    snap.forEach((child) => {
-      if (isPendingStatus(child.val().incidentStatus)) pending++;
+  if (has("pendingGrievances")) {
+    onValue(ref(db, DB_PATHS.grievanceReports), (snap) => {
+      let pending = 0;
+      snap.forEach((child) => {
+        if (isPendingStatus(child.val().incidentStatus)) pending++;
+      });
+      badgeCounts.pendingGrievances = pending;
+      applyCounts();
     });
-    badgeCounts.pendingGrievances = pending;
-    applyCounts();
-  });
+  }
 
-  onValue(ref(db, DB_PATHS.maintenanceRequests), (snap) => {
-    let pending = 0;
-    snap.forEach((child) => {
-      if (isPendingStatus(child.val().maintenanceStatus)) pending++;
+  if (has("pendingMaintenance")) {
+    onValue(ref(db, DB_PATHS.maintenanceRequests), (snap) => {
+      let pending = 0;
+      snap.forEach((child) => {
+        if (isPendingStatus(child.val().maintenanceStatus)) pending++;
+      });
+      badgeCounts.pendingMaintenance = pending;
+      applyCounts();
     });
-    badgeCounts.pendingMaintenance = pending;
-    applyCounts();
-  });
+  }
 }
 
 function isPendingStatus(status) {

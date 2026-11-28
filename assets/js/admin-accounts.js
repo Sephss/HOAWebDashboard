@@ -8,11 +8,17 @@
    app would sign the new user in and log the current admin out; the
    secondary app keeps the current admin's session untouched.
 
-   Every create / update / delete is written to the Activity Log.
+   Password reset: an admin can send a "forgot password" email to any
+   admin account. The account owner chooses the new password from the
+   email link, so nobody else ever sees or sets it.
+
+   Every create / update / delete / reset email is written to the
+   Activity Log (passwords themselves are never involved).
    ============================================================ */
 import { guardPage } from "./auth.js";
 import { renderShell } from "./sidebar.js";
 import {
+  auth,
   db,
   ref,
   onValue,
@@ -26,6 +32,7 @@ import {
   getAuth,
   createUserWithEmailAndPassword,
   signOut,
+  sendPasswordResetEmail,
 } from "./firebase.js";
 import { DataTable } from "./tables.js";
 import { toast, openModal, confirmDialog } from "./ui.js";
@@ -178,10 +185,11 @@ const table = new DataTable({
       label: "",
       sortable: false,
       csv: false,
-      render: () => `
+      render: (r) => `
         <div class="row-actions" data-stop-row-click>
           <button class="icon-btn btn-icon-only" data-act="open" title="View">${svgEye()}</button>
           <button class="icon-btn btn-icon-only" data-act="edit" title="Edit">${svgEdit()}</button>
+          <button class="icon-btn btn-icon-only" data-act="reset" title="Send password reset email">${svgKey()}</button>
           <button class="icon-btn btn-icon-only" data-act="delete" title="Delete">${svgTrash()}</button>
         </div>`,
     },
@@ -220,6 +228,11 @@ table.cfg.afterRender = (rows) => {
     .querySelectorAll('[data-act="edit"]')
     .forEach((btn, i) =>
       btn.addEventListener("click", () => openEditModal(rows[i])),
+    );
+  document
+    .querySelectorAll('[data-act="reset"]')
+    .forEach((btn, i) =>
+      btn.addEventListener("click", () => sendResetEmail(rows[i])),
     );
   document
     .querySelectorAll('[data-act="delete"]')
@@ -273,6 +286,7 @@ function openProfileModal(r) {
     `,
     footerHTML: `
       <button class="btn btn-secondary" data-act="close">Close</button>
+      <button class="btn btn-secondary" data-act="reset">Send Reset Email</button>
       <button class="btn btn-danger" data-act="delete">Delete</button>
       <button class="btn btn-primary" data-act="edit">Edit</button>
     `,
@@ -280,6 +294,12 @@ function openProfileModal(r) {
   overlay
     .querySelector('[data-act="close"]')
     .addEventListener("click", () => overlay.close());
+  overlay
+    .querySelector('[data-act="reset"]')
+    .addEventListener("click", async () => {
+      overlay.close();
+      await sendResetEmail(r);
+    });
   overlay.querySelector('[data-act="edit"]').addEventListener("click", () => {
     overlay.close();
     openEditModal(r);
@@ -359,7 +379,7 @@ function formHTML(existing) {
         ? `<div class="field">
             <label>Email Address</label>
             <input class="input" value="${v("email")}" disabled>
-            <div style="font-size:12px;color:var(--color-grey);margin-top:4px;">Email and password can't be changed here.</div>
+            <div style="font-size:12px;color:var(--color-grey);margin-top:4px;">Email can't be changed here. To reset this admin's password, use <strong>Send Reset Email</strong>.</div>
           </div>`
         : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="field" id="emailField">
@@ -655,6 +675,7 @@ function openEditModal(r) {
     bodyHTML: formHTML(r),
     footerHTML: `
       <button class="btn btn-secondary" data-act="cancel">Cancel</button>
+      <button class="btn btn-secondary" data-act="reset">Send Reset Email</button>
       <button class="btn btn-danger" data-act="delete">Delete</button>
       <button class="btn btn-primary" data-act="save">Save Changes</button>
     `,
@@ -663,6 +684,12 @@ function openEditModal(r) {
   overlay
     .querySelector('[data-act="cancel"]')
     .addEventListener("click", () => overlay.close());
+  overlay
+    .querySelector('[data-act="reset"]')
+    .addEventListener("click", async () => {
+      overlay.close();
+      await sendResetEmail(r);
+    });
   overlay
     .querySelector('[data-act="delete"]')
     .addEventListener("click", async () => {
@@ -736,6 +763,54 @@ function openEditModal(r) {
 }
 
 /* ============================================================
+   SEND PASSWORD RESET EMAIL ("forgot password")
+   Firebase emails a secure link to the admin. They choose the new
+   password themselves, so no one else ever sees or sets it.
+   ============================================================ */
+async function sendResetEmail(r) {
+  const email = String(r.email || "").trim();
+  const name = getFullName(r) || email || "this admin";
+
+  if (!email) {
+    toast({
+      type: "warning",
+      title: "No email on file",
+      desc: "This account has no email address to send a reset link to.",
+    });
+    return;
+  }
+
+  const ok = await confirmDialog({
+    title: "Send password reset email",
+    message: `Send a password reset link to <strong>${escapeHtml(email)}</strong>? <strong>${escapeHtml(name)}</strong> will choose a new password from that email.`,
+    tone: "warning",
+    confirmLabel: "Send Email",
+  });
+  if (!ok) return;
+
+  try {
+    await sendPasswordResetEmail(auth, email);
+    toast({
+      type: "success",
+      title: "Reset email sent",
+      desc: `A password reset link was sent to ${email}.`,
+    });
+    await logActivity(adminProfile, {
+      action: "Sent Password Reset",
+      module: "Admin Accounts",
+      targetName: name,
+      details: `Password reset email sent to ${email}`,
+    });
+  } catch (err) {
+    toast({
+      type: "danger",
+      title: "Could not send reset email",
+      desc: friendlyError(err),
+    });
+  }
+}
+
+/* ============================================================
    DELETE
    ============================================================ */
 async function deleteAdmin(r) {
@@ -779,6 +854,10 @@ function friendlyError(err) {
       return "That email address is not valid.";
     case "auth/weak-password":
       return "Password is too weak. Use at least 6 characters.";
+    case "auth/user-not-found":
+      return "No login exists for that email address.";
+    case "auth/too-many-requests":
+      return "Too many attempts. Please wait a few minutes and try again.";
     case "auth/network-request-failed":
       return "Network error. Check your connection and try again.";
     default:
@@ -791,6 +870,9 @@ function svgEye() {
 }
 function svgEdit() {
   return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.5 2.5a2.12 2.12 0 013 3L12 15l-4 1 1-4z" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+function svgKey() {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L21 2M16 7l3 3M14 9l2 2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 function svgTrash() {
   return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0l-1 14a2 2 0 01-2 2H7a2 2 0 01-2-2L4 6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
