@@ -140,6 +140,7 @@ export const SUPER_ADMIN_PAGES = [
   "about",
   "activityLog",
   "settings",
+  "account",
 ];
 
 /** Roles that must NOT see the Admin Accounts module. */

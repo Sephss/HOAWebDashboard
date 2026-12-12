@@ -186,6 +186,12 @@ const NAV = [
         label: "Settings",
         icon: ICONS.settings,
       },
+      {
+        id: "account",
+        href: "account.html",
+        label: "Account",
+        icon: ICONS.user,
+      },
     ],
   },
 ];
